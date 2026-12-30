@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light mode Stellar Blade Native cyber-steel palette + dark navy icon background -->
+    <color name="ic_launcher_background">#FF0B101B</color>
+
+    <color name="bn_bg">#FFF2F5FA</color>
+    <color name="bn_card">#FFFFFFFF</color>
+    <color name="bn_card_stroke">#FFD8E1EC</color>
+    <color name="bn_tint">#FFE4ECF5</color>
+    <color name="bn_banana">#FF0EA5E9</color>
+    <color name="bn_banana_deep">#FF0284C7</color>
+    <color name="bn_on_banana">#FFFFFFFF</color>
+    <color name="bn_text">#FF0F172A</color>
+    <color name="bn_text_2">#FF475569</color>
+    <color name="bn_accent">#FF0284C7</color>
+    <color name="bn_leaf">#FF0D9488</color>
+    <color name="bn_on_leaf">#FFFFFFFF</color>
+    <color name="bn_danger">#FFC92A2A</color>
+    <color name="bn_danger_tint">#FFFEE2E2</color>
+    <color name="bn_warn_tint">#FFE0F2FE</color>
+</resources>

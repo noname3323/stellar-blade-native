@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pixel-art Eve's Blood Edge sword icon (108x108 on a crisp 4dp pixel grid inside the 66dp safe zone) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- subtle cyan aura glow pixels behind blade -->
+    <path android:fillColor="#3338BDF8" android:pathData="M60,26h12v4h-12z M56,30h16v4h-16z M52,34h16v4h-16z M48,38h16v4h-16z M44,42h16v4h-16z M40,46h16v4h-16z M36,50h16v4h-16z" />
+    <!-- dark gunmetal outline / spine -->
+    <path android:fillColor="#FF1E293B" android:pathData="M68,24h8v8h-4v4h-4v4h-4v4h-4v4h-4v4h-4v4h-4v4h-4v4h-4v-12h4v-4h4v-4h4v-4h4v-4h4v-4h4v-4h4v-4z" />
+    <!-- silver-white pixel blade body -->
+    <path android:fillColor="#FFE2E8F0" android:pathData="M68,28h4v4h-4z M64,32h4v4h-4z M60,36h4v4h-4z M56,40h4v4h-4z M52,44h4v4h-4z M48,48h4v4h-4z M44,52h4v4h-4z M40,56h4v4h-4z" />
+    <!-- bright specular edge highlight -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M68,24h4v4h-4z M64,28h4v4h-4z M60,32h4v4h-4z M56,36h4v4h-4z M52,40h4v4h-4z M48,44h4v4h-4z M44,48h4v4h-4z M40,52h4v4h-4z M36,56h4v4h-4z" />
+    <!-- cyan energy edge pixels -->
+    <path android:fillColor="#FF38BDF8" android:pathData="M68,32h4v4h-4z M64,36h4v4h-4z M60,40h4v4h-4z M56,44h4v4h-4z M52,48h4v4h-4z M48,52h4v4h-4z M44,56h4v4h-4z" />
+    <!-- crimson cyber-guard (tsuba) -->
+    <path android:fillColor="#FF881337" android:pathData="M32,52h8v4h4v4h4v4h4v8h-8v-4h-4v-4h-4v-4h-4z" />
+    <path android:fillColor="#FFE11D48" android:pathData="M36,56h4v4h4v4h4v4h-4v-4h-4v-4h-4z" />
+    <path android:fillColor="#FFFB7185" android:pathData="M32,52h4v4h-4z M48,68h4v4h-4z" />
+    <!-- dark pixel grip & pommel -->
+    <path android:fillColor="#FF0F172A" android:pathData="M32,64h8v8h-4v4h-4v4h-8v-8h4v-4h4z" />
+    <path android:fillColor="#FF475569" android:pathData="M32,68h4v4h-4z M28,72h4v4h-4z" />
+    <!-- crimson pommel core pixel -->
+    <path android:fillColor="#FF38BDF8" android:pathData="M24,76h4v4h-4z" />
+    <!-- crisp pixel sparkle stars -->
+    <path android:fillColor="#FF7DD3FC" android:pathData="M78,34h4v4h-4z M82,30h2v2h-2z M30,36h4v4h-4z" />
+</vector>

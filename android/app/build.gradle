@@ -1,0 +1,458 @@
+// Stellar Blade Native: standalone single-game APK (0400341027E14000 only, .nup only).
+// Prebuilt native libs live in ../../jni/arm64-v8a/.
+// Prebuilt single-game pack assets live in src/main/assets/pack/
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+def standaloneRoot = rootProject.projectDir.parentFile.parentFile
+layout.buildDirectory = new File(standaloneRoot, 'build/apk-build')
+
+def nxPython = providers.gradleProperty('nxPython').getOrElse(
+    System.getProperty('os.name').startsWith('Windows') ? 'python' : 'python3')
+
+def nxGames = ['0400341027E14000']
+def nxLive = false
+def nxPlay = true
+def nxDevelopment = false
+def nxVersion = providers.gradleProperty('nxVersion').getOrElse('1.0.0-stellar')
+def nxVersionCode = providers.gradleProperty('nxVersionCode').getOrElse('1') as int
+def nxMinSdk = (providers.gradleProperty('nxMinSdk').getOrElse('33') as int)
+def nxLsfg = providers.gradleProperty('nxLsfg').getOrElse('true') != 'false'
+def nxRewriteX18Threads = providers.gradleProperty('nxRewriteX18Threads').getOrElse('4') as int
+if (nxRewriteX18Threads < 1 || nxRewriteX18Threads > 6) throw new GradleException('nxRewriteX18Threads must be 1..6')
+
+def repo = new File(standaloneRoot, 'runtime')
+if (!repo.isDirectory()) {
+    throw new GradleException('Runtime source is missing. Clone with --recurse-submodules or run git submodule update --init --recursive.')
+}
+def gitOut = { List<String> a ->
+    try {
+        providers.exec { workingDir repo; commandLine(['git'] + a); ignoreExitValue = true }.standardOutput.asText.get().trim()
+    } catch (Exception e) { '' }
+}
+def commit = gitOut(['rev-parse', '--short=12', 'HEAD'])
+def branch = gitOut(['rev-parse', '--abbrev-ref', 'HEAD'])
+def dirty = ''
+
+def tsvRows = { String game, String key ->
+    def t = new File(repo, "dm/games/$game/game.tsv")
+    t.isFile() ? t.readLines().findAll { it.startsWith(key + '\t') }.collect { it.split('\t') } : []
+}
+def buildsOf = { String game ->
+    def builds = tsvRows(game, 'build')
+    def androidBuilds = tsvRows(game, 'android_builds').collectMany { it.drop(1).join(' ').tokenize() }
+    builds.findAll { androidBuilds.isEmpty() || it[1] in androidBuilds }.collect { c ->
+        def version = (c[1] =~ /\d+/)
+        def display = c.size() > 2 && c[2] ==~ /\d+(\.\d+)+/ ? ' @' + c[2] : ''
+        (version.find() ? version.group() : c[1]) + display + ' ' + c.drop(3).join(' ')
+    }.join(';')
+}
+def nameOf = { String game -> tsvRows(game, 'name').collect { it[1] }.find() ?: game }
+def defineOf = { String path, String name ->
+    def f = new File(repo, path)
+    def m = f.isFile() ? (f.text =~ /#define\s+${name}\s+"([^"]*)"/) : null
+    (m != null && m.find()) ? m.group(1) : 'unknown'
+}
+def knownFrom = { ->
+    def cur = defineOf('dm/gfx/nvn/dmsh_chain_vk.h', 'DMSH_VK_CHAIN')
+    def f = new File(repo, 'dm/gfx/vk_android/vka_known_transitions.tsv')
+    !f.isFile() ? '' : f.readLines().findAll { !it.startsWith('#') }.collect { it.split('\t') }.findAll { it.size() >= 2 && it[0] ==~ /[0-9a-f]{12}/ && it[1] == cur }.collect { it[0] }.join(' ')
+}
+def shaderKeysOf = { String game ->
+    def seen = new File(repo, "dm/games/$game/shader_seen.tsv")
+    def f = new File(repo, "dm/games/$game/shader_map.tsv")
+    if (!f.isFile()) {
+        if (!seen.isFile()) return [] as Set
+        return seen.readLines().findAll { it ==~ /(?s)[0-9a-f]{16}.*/ }.collect { it.substring(0, 16) } as Set
+    }
+    def map = f.readLines().findAll { it && !it.startsWith('#') && !it.startsWith('package\t') }.collect { it.split('\t') }.findAll { it.size() > 3 }.collect { it[3] } as Set
+    if (!seen.isFile()) return map
+    def sel = seen.readLines().findAll { it ==~ /(?s)[0-9a-f]{16}.*/ }.collect { it.substring(0, 16) }.findAll { it in map } as Set
+    def keys = new HashSet(sel)
+    ['shader_pairs.tsv', 'pso_pairs.tsv'].each { t ->
+        def pf = new File(repo, "dm/games/$game/$t")
+        if (pf.isFile()) pf.eachLine { l ->
+            if (l.trim() && !l.startsWith('#')) {
+                def c = l.trim().split(/\s+/)
+                if (c.size() == 2 && c[0] in sel && c[1] in map) keys << c[1]
+            }
+        }
+    }
+    keys
+}
+def shaderTotalOf = { String game -> shaderKeysOf(game).size() }
+def readinessRows = { String game ->
+    def t = new File(repo, "dm/games/$game/readiness.tsv")
+    t.isFile() ? t.readLines().findAll { it.trim() && !it.startsWith('#') }.collect { it.split('\t') } : []
+}
+def reqText = { String s -> s.replaceAll(/[\t\n\\"]/, ' ').replaceAll(/[;|]/, ',').trim() }
+def reqsOf = { String game ->
+    readinessRows(game).findAll { it.size() >= 4 && it[0] in ['required', 'degraded'] }.collect { c ->
+        (c.take(3) + [c.drop(3).join(' ')]).collect { reqText(it) }.join('|')
+    }.join(';')
+}
+def statusOf = { String game -> readinessRows(game).find { it.size() >= 2 && it[0] == 'status' }?.getAt(1)?.trim() ?: 'experimental' }
+def nxRewriter = {
+    def m = (new File(repo, 'scripts/pack_android.py').text =~ /(?m)^REWRITER = \(([^)]*)\)/)
+    if (!m.find()) throw new GradleException('scripts/pack_android.py has no REWRITER tuple')
+    (m.group(1) =~ /'([^']+)'/).collect { it[1] }.join(' ')
+}()
+def shaderInputsOf = { String game ->
+    try {
+        def r = providers.exec {
+            workingDir repo
+            commandLine(nxPython, new File(repo, 'dm/gfx/tools/dmsh_chain.py').path, '--inputs')
+            environment('DM_GAME', game)
+            ignoreExitValue = true
+        }.standardOutput.asText.get().trim()
+        r ==~ /[0-9a-f]{12}/ ? r : 'unknown'
+    } catch (Exception e) { 'unknown' }
+}
+def deltaCurrent = { String game, List<String> ls ->
+    ls.contains("version\t${defineOf('dm/gfx/nvn/dmsh_chain_vk.h', 'DMSH_VK_CHAIN')}".toString()) &&
+    (ls.findAll { it ==~ /[0-9a-f]{16}\t.*/ }.collect { it.substring(0, 16) } as Set) == shaderKeysOf(game)
+}
+def deltaOf = { String game ->
+    def f = new File(repo, "dm/games/$game/vk_delta.tsv")
+    if (!f.isFile()) return ''
+    def ls = f.readLines()
+    deltaCurrent(game, ls) ? ls.findAll { it ==~ /from\t[0-9a-f]{12}\t\d+/ }.collect { def c = it.split('\t'); "${c[1]}=${c[2]}" }.join(',') : ''
+}
+def stampOf = { String game ->
+    def f = new File(repo, "dm/games/$game/vk_delta.tsv")
+    if (!f.isFile()) return ''
+    def ls = f.readLines()
+    deltaCurrent(game, ls) ? ls.findAll { it ==~ /stamp\t[0-9a-f]{12}\t[0-9a-f]{64}\t[0-9a-f]{64}/ }.collect { it.split('\t').drop(1).join(':') }.join(';') : ''
+}
+def renderOf = { String game ->
+    def rc = tsvRows(game, 'render_cfg'); if (rc.isEmpty()) return ''
+    def kv = rc[0].drop(8).findAll { it.contains('=') }.collectEntries { def p = it.trim().split('=', 2); [(p[0]): p[1]] }
+    def rp = tsvRows(game, 'rt_pool').collect { r -> r.collect { it.trim() } }
+    def pool = rp.isEmpty() ? '::' : rp[0][5] + ':' + rp[0].drop(6).findAll { it ==~ /\d+=\d+x\d+/ }.join('/') + ':' + (rp[0].find { it.startsWith('out_h=') }?.substring(6) ?: '0')
+    "render:${kv['min'] ?: '720'}:${kv['original'] ?: ''}:${kv['max_render'] ?: ''}:${pool}"
+}
+def windowTableOf = { String game ->
+    def wt = tsvRows(game, 'window_table'); if (wt.isEmpty()) return ''
+    def c = wt[0].collect { it.trim() }
+    def kv = c.drop(4).findAll { it.contains('=') }.collectEntries { def p = it.split('=', 2); [(p[0]): p[1]] }
+    def sizes = c[3].split(','), top = sizes[kv['top'] as int], orig = kv['quality'].split(':', 2)[1]
+    if (!kv.containsKey('res')) return "render:720:${orig}:${top}:::0:wt"
+    def qs = c.drop(4).findAll { it ==~ /q\d=\d+\/\d+(@\d+)?/ }.collect { it.substring(1) }.join(',')
+    def rs = c.drop(4).findAll { it ==~ /r\d+=\d(,\d)*(%\d+)?/ }.collect { it.substring(1) }.join(';')
+    def perf = kv['performance'].split(':', 2), dr = tsvRows(game, 'dlss_input_range')
+    "render:720:${orig}:${top}:::0:wt:${kv['res'].replace(',', '/')}:${qs}:${perf[1]}:${sizes[perf[0] as int]}:${kv['disp'] == 'on' ? 'd' : ''}:${dr.isEmpty() ? '0' : dr[0][1].trim()}${rs ? ":${rs}" : ''}"
+}
+def graphicsScaleOf = { String game ->
+    def rows = tsvRows(game, 'graphics_scale')
+    if (rows.isEmpty()) return ''
+    def scales = rows.collect { c -> "${c[1].trim()}=${c[2].trim()}/${c[3].trim()}" }.join(',')
+    def labels = rows.findAll { c -> c.size() > 4 }.collect { c -> "${c[1].trim()}=${c[4].trim()}" }.join(',')
+    'scale:' + scales + (labels.isEmpty() ? '' : ';' + labels)
+}
+def windowChoicesOf = { String game ->
+    tsvRows(game, 'res_choice').collect { c -> c.collect { it.trim() }.findAll { !it.isEmpty() } }.findAll { it.size() >= 3 }
+        .collect { c -> "${c[1]}=${c.drop(2).join('|')}" }.join(',')
+}
+def windowSceneOf = { String game ->
+    def s = tsvRows(game, 'window_scene'); def w = tsvRows(game, 'window_row')
+    s.isEmpty() || w.isEmpty() || s[0].size() < 2 || w[0].size() < 4 ? '' : "window:${s[0][1].trim()}:${w[0][3].trim()}:${(w[0].size() > 4 ? w[0][4] : w[0][3]).trim()}"
+}
+def ueSizesOf = { String game ->
+    tsvRows(game, 'ue_set').findAll { c ->
+        c.size() == 4 && c[3] ==~ /DM_UE_RES_[0-9]+X[0-9]+/
+    }.collect { c -> c[3].substring('DM_UE_RES_'.length()).replace('X', 'x') }.unique()
+}
+def autoScaleOf = { String game -> game.startsWith('0400') ? 'scale:2560x1440=0/console,1920x1080=1/console,1280x720=0/handheld,960x540=2/handheld' : 'scale:1920x1080=1/console,1280x720=0/handheld,960x540=2/handheld' }
+def resolutionOf = { String game ->
+    !ueSizesOf(game).isEmpty() ? 'ue:' + ueSizesOf(game).join(',') :
+    !tsvRows(game, 'display_tiers').isEmpty() ? 'display' :
+    !renderOf(game).isEmpty() ? renderOf(game) :
+    !windowTableOf(game).isEmpty() ? windowTableOf(game) :
+    !windowSceneOf(game).isEmpty() ? windowSceneOf(game) :
+    !tsvRows(game, 'window_fn').isEmpty() || !tsvRows(game, 'res_levels').isEmpty() || !tsvRows(game, 'window_row').isEmpty() ? 'window' + (windowChoicesOf(game).isEmpty() ? '' : ';' + windowChoicesOf(game)) :
+    (!graphicsScaleOf(game).isEmpty() ? graphicsScaleOf(game) : autoScaleOf(game))
+}
+def romfsChecksOf = { String game -> tsvRows(game, 'romfs_check').findAll { it.size() >= 4 }.collect { c -> [c[1].trim(), c[2].trim(), c[3].trim().replaceAll(/[\\"]/, ' ')].join('|') }.join(';') }
+def gpuTsOf = { String game -> tsvRows(game, 'gpu_timestamps').with { rs -> rs.isEmpty() || rs[0].size() < 2 ? 'submission' : rs[0][1].trim() } }
+def windowOf = { String game -> tsvRows(game, 'android_window').with { rs -> rs.isEmpty() || rs[0].size() < 2 ? '' : rs[0][1].trim() } }
+def decoupleOf = { String game -> tsvRows(game, 'fps_decouple').with { rs -> rs.isEmpty() ? '' : rs[0].size() > 1 && rs[0][1].trim() in ['skip', 'step'] ? rs[0][1].trim() : '1' } }
+def drsOf = { String game -> tsvRows(game, 'drs_ctl').isEmpty() ? '' : '1' }
+def fpsLimitOf = { String game -> tsvRows(game, 'fps_limit').with { rs -> rs.isEmpty() || rs[0].size() < 2 || rs[0][1].trim() == '0' ? '' : rs[0][1].trim() } }
+def dlssOf = { String game -> tsvRows(game, 'dlss_standin').isEmpty() ? '' : '1' }
+def presentOnlyOf = { String game -> tsvRows(game, 'fps_limit_present').isEmpty() ? '' : '1' }
+def fpsOwnOf = { String game -> def r = tsvRows(game, 'fps_own'); r.isEmpty() || r[0].size() < 2 || !(r[0][1].trim() ==~ /[0-9]+/) ? '' : r[0][1].trim() }
+def stepsOf = { String game ->
+    def pp = new File(repo, "dm/games/$game/patches.py")
+    def ft = tsvRows(game, 'fps_target')
+    (!tsvRows(game, 'fps_steps').isEmpty() || (!ft.isEmpty() && ft[0].size() > 1 && ft[0][1].trim() != '0' && pp.isFile() && pp.text.contains('FRAME_STEP'))) ? '1' : ''
+}
+def variantsOf = { String game ->
+    tsvRows(game, 'variant').findAll { it.size() > 1 && it[1].trim() }.collectMany { r ->
+        (r.size() > 3 && r[3].trim() ? r[3].trim() : r[1].trim()).split('\\|').collect { l -> r[1].trim() + '=' + l.trim() }
+    }.join(',')
+}
+def variantModsOf = { String game ->
+    tsvRows(game, 'variant').findAll { it.size() > 1 && it[1].trim() }.collect { r ->
+        r[1].trim() + '=' + ((r.size() > 2 && r[2].trim() ? r[2].trim() : 'main').replace(',', ' ').trim().split(' +').join(' '))
+    }.unique().join(';')
+}
+def optionsOf = { String game ->
+    tsvRows(game, 'option').collect { c ->
+        def env = c.size() > 1 ? c[1].trim() : ''
+        def label = c.size() > 2 ? c[2].trim() : ''
+        def desc = c.size() > 3 ? c[3].trim() : ''
+        def mode = 'restart', implies = '', needs = ''
+        if (c.size() > 4) {
+            c.drop(4).collectMany { it.trim().split(/\s+/) as List }.each { tok ->
+                if (tok == 'restart' || tok == 'live' || tok == 'settings') mode = tok
+                else if (tok.startsWith('implies=')) implies = tok.substring('implies='.length()).trim()
+                else if (tok.startsWith('needs=')) needs = tok.substring('needs='.length()).trim()
+            }
+        }
+        [env, label, desc, mode, implies, needs].collect { it.replaceAll(/[\t\n\\"]/, ' ').replaceAll(/[;|]/, ',').trim() }.join('|')
+    }.join(';')
+}
+def sceneOf = { String game ->
+    def clean = { String s -> s.replaceAll(/[\t\n\\"]/, ' ').replaceAll(/[;|]/, ',').trim() }
+    def label = { c, String name -> (c.size() > 4 ? c.drop(4).join(' ').trim() : name) ?: name }
+    def overlays = tsvRows(game, 'scene_scale_palette').isEmpty() ? [] : tsvRows(game, 'scene_scale').findAll { it.size() >= 4 }.collect { c ->
+        [c[1].trim(), label(c, c[1].trim()), c[2].trim(), c[3].trim()].collect(clean).join('|') }
+    def args = tsvRows(game, 'scene_arg').findAll { it.size() >= 5 }.collect { c ->
+        [c[1].trim(), label(c, c[1].trim()), c[2].trim(), 'arg', c[3].trim().split(/\s+/).collect { it.replace('{s}', c[2].trim()) }.join(' ')].collect(clean).join('|') }
+    (overlays + args).join(';')
+}
+def presetsOf = { String game ->
+    def outs = tsvRows(game, 'scene_output').findAll { it.size() >= 4 && it[2].trim() ==~ /\d+x\d+/ }.collectEntries { c -> [(c[1].trim()): [c[2].trim().split('x'), c[3].trim()]] }
+    def pal = !tsvRows(game, 'scene_scale_palette').isEmpty()
+    tsvRows(game, 'res_preset').findAll { it.size() >= 4 }.collect { c ->
+        def id = c[1].trim(); def win = c[2].trim(); def t = c[3].trim(); def label = c.size() > 4 ? c.drop(4).join(' ').trim() : id
+        def m = t == 'default' ? ['default', '0'] : (t =~ /^(floor|fixed):(\d+)$/).with { it.find() ? [it.group(1), it.group(2)] : null }
+        def o = outs[win]
+        if (m == null || (m[0] != 'default' && (!pal || o == null))) return null
+        [id, label ?: id, win, m[0], m[1], o ? o[0][0] : '0', o ? o[0][1] : '0', o ? o[1] : 'open'].collect { it.replaceAll(/[\t\n\\"]/, ' ').replaceAll(/[;|]/, ',').trim() }.join('|')
+    }.findAll { it != null }.join(';')
+}
+def presetFromOf = { String game ->
+    def ids = presetsOf(game).split(';').findAll { it }.collect { it.split('\\|')[0] }
+    tsvRows(game, 'res_preset_from').findAll { it.size() >= 3 && it[1].trim() ==~ /[A-Za-z0-9_-]+/ && it[2].trim() in ids && !(it[1].trim() in ids) }.collect { it[1].trim() + '=' + it[2].trim() }.join(';')
+}
+def skipLayersOf = { String game -> tsvRows(game, 'skip_layers').with { rs -> rs.isEmpty() || rs[0].size() < 2 ? '' : rs[0][1].trim().replaceAll(/[^0-9a-fA-F,]/, '') } }
+def recFacts = ['gpu.vendor', 'gpu.device', 'driver.id', 'driver.version', 'vk.api']
+def recFactPrefixes = ['feature.', 'ext.', 'limit.']
+def recCond = ~/([A-Za-z0-9_.]+)(?:&(0[xX][0-9a-fA-F]+|[0-9]+))?(!=|>=|<=|=|>|<)([0-9A-Za-z_.]+)/
+def recommendOf = { String game ->
+    def rows = tsvRows(game, 'recommend')
+    if (rows.isEmpty()) return ''
+    def fail = { String why -> throw new GradleException("dm/games/$game/game.tsv: recommend: $why (dm/games/README.md \"Recommended settings\")") }
+    def presets = presetsOf(game).split(';').findAll { it }.collect { it.split('\\|')[0] }
+    def opts = optionsOf(game).split(';').findAll { it }.collect { it.split('\\|')[0] }
+    def limited = (decoupleOf(game) in ['1', 'step']) || fpsLimitOf(game) != ''
+    def dlss = dlssOf(game) == '1'
+    rows.collect { c ->
+        def words = c.drop(1).collectMany { it.trim().split(/\s+/) as List }.findAll { it }
+        if (words.size() < 2) fail("a row takes <match> <setting>=<value> …: ${c.join(' ')}")
+        def match = words[0]
+        if (match != 'any') match.split(',').each { cond ->
+            def m = recCond.matcher(cond)
+            if (!m.matches()) fail("the condition '$cond' is not <fact>[&<mask>]<op><value> (op =, !=, >=, <=, >, <)")
+            def f = m.group(1)
+            if (!(f in recFacts || recFactPrefixes.any { f.startsWith(it) && f.length() > it.length() })) fail("a match reads ${recFacts.join(', ')} and ${recFactPrefixes.collect { it + '*' }.join(', ')} (what the driver reports, never a name), not $f")
+        }
+        def set = words.drop(1)
+        set.each { kv ->
+            def eq = kv.indexOf('=')
+            if (eq <= 0 || eq == kv.length() - 1) fail("'$kv' is not <setting>=<value>")
+            def k = kv.substring(0, eq), v = kv.substring(eq + 1)
+            def take = { List ok, boolean offered -> if (!offered) fail("$k: this game does not offer the setting"); if (!(v in ok)) fail("$k takes ${ok.join(', ')}, not $v") }
+            if (k == 'res_preset') take(presets, !presets.isEmpty())
+            else if (k == 'driver') { if (!(v == 'system' || v ==~ /[1-9][0-9]*/)) fail("driver takes system or a VkDriverId (a number), not $v"); if (set.size() > 1) fail("a driver row sets only the driver: ${set.join(' ')}") }
+            else if (k == 'upscaler') take(dlss ? ['gsr2', 'fsr1', 'bilinear', 'fsr3', 'sgsr1'] : ['nearest', 'bilinear', 'fsr1', 'native', 'sgsr1'], true)
+            else if (k == 'hold60') take(['on', 'off'], stepsOf(game) == '1')
+            else if (k == 'fps_cap') take(limited ? ['60', '45', '40', '30', '20'] : ['own', '60', '30', '20', '15'], true)
+            else if (k == 'drs') take(['off', '80', '70', '60', '50', '40', '30'], drsOf(game) == '1')
+            else if (k == 'vegetation') take(['on', 'off'], !tsvRows(game, 'mesh_vegetation_cut').isEmpty())
+            else if (k == 'skip_layers') take(['on', 'off'], skipLayersOf(game) != '')
+            else if (k == 'keep_gpu') take(['on', 'off'], true)
+            else if (k.startsWith('option.')) take(['on', 'off'], k.substring(7) in opts)
+            else fail("unknown setting $k (res_preset, driver, upscaler, hold60, fps_cap, drs, vegetation, skip_layers, keep_gpu, option.<ENV>)")
+        }
+        match + '|' + set.join(' ')
+    }.join(';')
+}
+def linkPlayOf = { String game -> '' }
+def aspectsOf = { String game -> tsvRows(game, 'aspect').findAll { it.size() > 1 && it[1].trim() }.collect { it[1].trim() }.join(',') }
+def cheatsOf = { String game -> tsvRows(game, 'cheats').isEmpty() ? '' : '1' }
+def timeOfDayOf = { String game -> tsvRows(game, 'time_of_day').any { it.size() > 1 && it[1].trim() == '1' } ? '1' : '' }
+def modsOf = { String game -> tsvRows(game, 'mods').any { it.size() > 1 && it[1].trim() == '1' } ? '1' : '' }
+def touchMouseOf = { String game -> tsvRows(game, 'touch_mouse').any { it.size() > 1 && it[1].trim() == 'nmouse' } ? '1' : '' }
+def profileModeOf = { String game -> tsvRows(game, 'op_mode').isEmpty() ? '' : '1' }
+def highRateOf = { String game -> tsvRows(game, 'guest_vk').any { it.size() > 1 && it[1].trim().split(/\s+/).contains('high_rate') } ? '1' : '' }
+def noShaderStepOf = { String game -> '' }
+
+def nxProfiles = nxGames.collect { g ->
+    [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), romfsChecksOf(g), gpuTsOf(g), windowOf(g), decoupleOf(g), drsOf(g), fpsLimitOf(g), dlssOf(g), presentOnlyOf(g), stepsOf(g), tsvRows(g, 'mesh_vegetation_cut').isEmpty() ? '' : '1', optionsOf(g), sceneOf(g), presetsOf(g), skipLayersOf(g), recommendOf(g), variantsOf(g), presetFromOf(g), linkPlayOf(g), aspectsOf(g), timeOfDayOf(g), cheatsOf(g), modsOf(g), variantModsOf(g), fpsOwnOf(g), noShaderStepOf(g), touchMouseOf(g), highRateOf(g), profileModeOf(g)].join('\\t')
+}
+def lockOf = { String key ->
+    def f = new File(repo, 'dm/gfx/tools/dmsh_chain.lock')
+    f.isFile() ? (f.readLines().find { it.startsWith(key + '\t') }?.split('\t')?.getAt(1) ?: 'unknown') : 'unknown'
+}
+
+android {
+    namespace = 'dev.nxnative.android'
+    compileSdk 36
+    buildToolsVersion = "35.0.0"
+    ndkVersion = '27.0.12077973'
+
+    defaultConfig {
+        applicationId 'dev.stellarnative.android'
+        resValue 'string', 'app_name', 'Stellar Blade Native'
+        minSdk nxMinSdk
+        targetSdk 35
+        versionCode nxVersionCode
+        versionName nxVersion
+        ndk { abiFilters 'arm64-v8a' }
+        def profileLiterals = nxProfiles.collect { "\"$it\"" }
+        buildConfigField 'String', 'NX_PROFILES', 'String.join("\\n", new String[] {' + profileLiterals.join(', ') + '})'
+        buildConfigField 'String', 'NX_COMMIT', "\"${commit ?: 'unknown'}\""
+        buildConfigField 'String', 'NX_BRANCH', "\"${branch ?: 'unknown'}\""
+        buildConfigField 'String', 'NX_DIRTY', "\"${dirty}\""
+        buildConfigField 'String', 'NX_RELEASE_KIND', '""'
+        buildConfigField 'String', 'NX_MOVED_TO', '""'
+        buildConfigField 'boolean', 'NX_LSFG', "$nxLsfg"
+        buildConfigField 'int', 'NX_REWRITE_X18_THREADS', "$nxRewriteX18Threads"
+        def fgMvGames = nxGames.findAll { g -> tsvRows(g, 'fg_mv').any { r -> r.size() > 1 && r[1].trim() == 'on' } }.join(' ')
+        buildConfigField 'String', 'NX_FG_MV_GAMES', "\"$fgMvGames\""
+        buildConfigField 'int', 'NX_MIN_SDK', "$nxMinSdk"
+        buildConfigField 'boolean', 'NX_DEVELOPMENT', "$nxDevelopment"
+        buildConfigField 'boolean', 'NX_PLAY', "$nxPlay"
+        buildConfigField 'boolean', 'NX_LIVE', "$nxLive"
+        buildConfigField 'String', 'NX_DMSH_CHAIN', "\"${defineOf('dm/gfx/nvn/dmsh_chain.h', 'DMSH_CHAIN')}\""
+        buildConfigField 'String', 'NX_DMSH_VK_CHAIN', "\"${defineOf('dm/gfx/nvn/dmsh_chain_vk.h', 'DMSH_VK_CHAIN')}\""
+        buildConfigField 'String', 'NX_DMSH_VK_ABI', "\"${defineOf('dm/gfx/nvn/dmsh_chain_vk.h', 'DMSH_VK_ABI')}\""
+        buildConfigField 'String', 'NX_DMSH_VK_ABI_COMPAT', "\"${defineOf('dm/gfx/vk_android/vka_abi_compat.h', 'VKA_ABI_COMPAT_FOR') == defineOf('dm/gfx/nvn/dmsh_chain_vk.h', 'DMSH_VK_ABI') ? defineOf('dm/gfx/vk_android/vka_abi_compat.h', 'DMSH_VK_ABI_COMPAT') : ''}\""
+        buildConfigField 'String', 'NX_DMSH_VK_ABI_SAME', "\"${defineOf('dm/gfx/vk_android/vka_abi_compat.h', 'VKA_ABI_COMPAT_FOR') == defineOf('dm/gfx/nvn/dmsh_chain_vk.h', 'DMSH_VK_ABI') ? (new File(repo, 'dm/gfx/vk_android/vka_abi_compat.h').text =~ /\{\"([0-9a-f]{12})\",\s*0\}/).collect { it[1] }.join(' ') : ''}\""
+        buildConfigField 'String', 'NX_KNOWN_FROM', "\"${knownFrom()}\""
+        buildConfigField 'String', 'NX_PACK_ENGINE', '"native"'
+        buildConfigField 'String', 'NX_ENV_SWITCHES', "\"${new File(repo, 'docs/env_switches.tsv').readLines().drop(1).collect { it.split('\t')[0].trim() }.findAll { it ==~ /DM_[A-Z0-9_]+/ }.join(' ')}\""
+        buildConfigField 'String', 'NX_XLATE_SOURCE', "\"${lockOf('xlate_source')}\""
+        buildConfigField 'String', 'NX_REWRITER', "\"$nxRewriter\""
+    }
+    buildFeatures { buildConfig = true; resValues = true }
+    sourceSets {
+        main {
+            res.srcDirs += 'src/variant-play/res'
+            java.srcDirs += 'src/ondevice/java'
+            jniLibs.setSrcDirs([new File(standaloneRoot, 'jni')])
+        }
+        release { manifest.srcFile 'src/ondevice/AndroidManifest.xml' }
+        debug { manifest.srcFile 'src/ondevice/AndroidManifest.xml' }
+    }
+    signingConfigs {
+        debug {
+            def signingPropertiesFile = rootProject.file('signing.properties')
+            if (signingPropertiesFile.isFile()) {
+                def signingProperties = new Properties()
+                signingPropertiesFile.withInputStream { signingProperties.load(it) }
+                def storePath = signingProperties.getProperty('storeFile')
+                if (storePath) {
+                    storeFile rootProject.file(storePath)
+                    storePassword signingProperties.getProperty('storePassword', '')
+                    keyAlias signingProperties.getProperty('keyAlias', '')
+                    keyPassword signingProperties.getProperty('keyPassword', '')
+                }
+            }
+        }
+    }
+    buildTypes {
+        debug { jniDebuggable true }
+        release {
+            minifyEnabled false
+            debuggable true
+            signingConfig signingConfigs.debug
+        }
+    }
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+    }
+    androidResources {
+        noCompress.add('zip')
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint { abortOnError = false; checkReleaseBuilds = false }
+}
+
+def nxPrewarmNotices = tasks.register('nxPrewarmNotices', Sync) {
+    from(new File(repo, 'android/PREWARM-NOTICE.txt'))
+    from(new File(repo, 'dm/gfx/vk_android/lsfg/COPYING'))
+    from(new File(repo, 'LICENSE'))
+    into layout.buildDirectory.dir('generated/nxprewarm/assets/notices/prewarm')
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxprewarm/assets').get().asFile)
+tasks.named('preBuild') { dependsOn nxPrewarmNotices }
+
+def nxDigest = tasks.register('nxDigestAssets', Sync) {
+    from(new File(repo, 'dm/tools')) { include 'log_rules.tsv', 'log_noise.tsv' }
+    into layout.buildDirectory.dir('generated/nxdigest/assets/digest')
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxdigest/assets').get().asFile)
+tasks.named('preBuild') { dependsOn nxDigest }
+
+def nxAdvanced = tasks.register('nxAdvancedAssets', Sync) {
+    from(new File(repo, 'docs')) { include 'advanced_settings.tsv', 'env_switches.tsv' }
+    from(new File(repo, 'dm/tools')) { include 'advanced_fix.tsv' }
+    into layout.buildDirectory.dir('generated/nxadvanced/assets/advanced')
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxadvanced/assets').get().asFile)
+tasks.named('preBuild') { dependsOn nxAdvanced }
+
+def nxModPorts = tasks.register('nxModPorts', Sync) {
+    from(new File(repo, 'dm/games')) { nxGames.each { g -> include "$g/mod_ports/*.tsv" } }
+    into layout.buildDirectory.dir('generated/nxmods/assets/games')
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxmods/assets').get().asFile)
+tasks.named('preBuild') { dependsOn nxModPorts }
+
+def nxFontAssets = tasks.register('nxFontAssets', Sync) {
+    from(new File(repo, 'dm/third_party/fonts')) { include 'NotoSans-Regular-subset.ttf', 'OFL.txt' }
+    into layout.buildDirectory.dir('generated/nxfonts/assets/fonts')
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxfonts/assets').get().asFile)
+tasks.named('preBuild') { dependsOn nxFontAssets }
+
+def nxFontOut = layout.buildDirectory.dir('generated/nxextfont/assets/fonts')
+def nxFont = tasks.register('nxExtFont') {
+    def tool = new File(repo, 'dm/tools/make_ext_font.py')
+    def letters = providers.gradleProperty('nxLetterFont').getOrElse(new File(repo, 'dm/third_party/fonts/NotoSans-Regular-subset.ttf').path)
+    inputs.file(tool)
+    inputs.file(letters)
+    inputs.property('python', nxPython)
+    outputs.dir(nxFontOut)
+    outputs.upToDateWhen { nxFontOut.get().file('nintendo_ext.ttf').asFile.isFile() }
+    doLast {
+        def out = nxFontOut.get().file('nintendo_ext.ttf').asFile
+        out.parentFile.mkdirs()
+        def cmd = [nxPython, tool.path, out.path, letters]
+        def p
+        try { p = new ProcessBuilder(cmd).redirectErrorStream(true).start() } catch (IOException e) { p = null; logger.warn("[RED] nintendo_ext.ttf not made ($nxPython: $e.message)") }
+        if (p != null) {
+            def text = p.inputStream.text
+            if (p.waitFor() != 0 || !out.isFile()) {
+                out.delete()
+                logger.warn("[RED] nintendo_ext.ttf not made:\n" + text.trim())
+            } else logger.lifecycle(text.trim())
+        }
+    }
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxextfont/assets').get().asFile)
+tasks.named('preBuild') { dependsOn nxFont }
+
+tasks.register('apk', Copy) {
+    dependsOn 'assembleDebug'
+    from(layout.buildDirectory.dir('outputs/apk/debug')) { include '*.apk' }
+    into new File(standaloneRoot, 'out')
+    rename { 'stellar-blade-native.apk' }
+}

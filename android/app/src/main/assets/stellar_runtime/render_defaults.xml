@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RE test's Stellar render preset. No paths, driver, DLL, saves or input layout.
+     Fresh installs keep frame generation off; existing settings are never overwritten. -->
+<map>
+    <string name="console_mode@0400341027E14000">handheld</string>
+    <int name="screen_scale@0400341027E14000" value="4" />
+    <int name="ndsr_choice2@0400341027E14000" value="2" />
+    <float name="ndsr_sharp@0400341027E14000" value="0.5" />
+    <int name="dlss_mode@0400341027E14000" value="0" />
+    <int name="dlss_sharp@0400341027E14000" value="0" />
+    <int name="gsr2_clarity@0400341027E14000" value="0" />
+    <boolean name="opt_DM_UE_HANDHELD_960@0400341027E14000" value="true" />
+    <boolean name="opt_DM_UE_TLV_16@0400341027E14000" value="true" />
+    <boolean name="opt_DM_UE_LIGHT_DISTANCE@0400341027E14000" value="true" />
+    <boolean name="opt_DM_UE_COARSER_MESHES@0400341027E14000" value="true" />
+    <boolean name="opt_DM_UE_TRANSLUCENT_VOLUME_OFF@0400341027E14000" value="false" />
+    <boolean name="opt_DM_UE_SKEL_LOD@0400341027E14000" value="false" />
+    <boolean name="opt_DM_UE_SHARPEN@0400341027E14000" value="false" />
+    <boolean name="opt_DM_VK_VRS_COARSE@0400341027E14000" value="false" />
+    <boolean name="zeropacer@0400341027E14000" value="true" />
+    <int name="lsfg_engine@0400341027E14000" value="2" />
+    <int name="lsfg_mult@0400341027E14000" value="2" />
+    <boolean name="lsfg@0400341027E14000" value="false" />
+</map>

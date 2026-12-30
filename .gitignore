@@ -1,0 +1,34 @@
+# Local builds and downloaded/generated artifacts
+/build/
+/out/
+/verify/
+**/build/
+**/.gradle/
+
+# Machine-specific Android settings
+local.properties
+**/local.properties
+**/signing.properties
+
+# Signed packages and signing credentials
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Per-game shader library generated from a user's own game files
+/android/app/src/main/assets/stellar_runtime/dmsh_vk.lib
+
+# Local logs
+*.log
+*.log.*
+
+# Local device workflows and reports can contain device identifiers, logs or save paths.
+/STATUS.md
+/deploy_reference_state.py
+/device_test.py
+/sync_reference_runtime.py
+/patch_x18_threads.py
+/test_*.py
