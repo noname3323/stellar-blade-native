@@ -17,7 +17,7 @@ Clone this repository with its pinned runtime source:
 git clone --recurse-submodules https://github.com/noname3323/stellar-blade-native.git
 ```
 
-The native library source base is FoxStream commit `d7b098f95bf9db3d65cbf80344049c58eea051c4`. Apply the standalone overlay described in [`runtime-source/README.md`](runtime-source/README.md) when rebuilding the native components.
+The native runtime source is pinned at a fixed revision in the `runtime` submodule. The standalone overlay and rebuild steps are documented in [`runtime-source/README.md`](runtime-source/README.md).
 
 ## Build
 
